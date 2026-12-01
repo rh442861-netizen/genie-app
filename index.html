@@ -494,7 +494,7 @@
     <div class="form-group">
       <label for="regFirstName">الاسم الأول</label>
       <input type="text" id="regFirstName" placeholder="مثال: رحمة" required />
-    </div>س
+     </div>
 
     <div class="form-group">
       <label for="regLastName">الاسم الثاني وباقي الاسم</label>
@@ -778,26 +778,89 @@ window.selectVehicleType = function (type) {
     loginView.classList.remove("hidden");
     registerMsg.className = "msg";
   });
+registerForm.addEventListener("submit", async function (e) {
+  e.preventDefault();
 
-  
-  loginForm.addEventListener("submit", function (e) {
-    e.preventDefault();
-    const username = document.getElementById("loginUsername").value.trim();
-    const password = document.getElementById("loginPassword").value;
+  const firstName = (document.getElementById("regFirstName")?.value || "").trim();
+  const lastName = (document.getElementById("regLastName")?.value || "").trim();
+  const fullName = [firstName, lastName].filter(Boolean).join(" ");
+  const phone = (document.getElementById("regPhone")?.value || "").trim();
+  const email = (document.getElementById("regEmail")?.value || "").trim();
+  const username = (document.getElementById("regUsername")?.value || "").trim();
+  const password = document.getElementById("regPassword")?.value || "";
+  const role = document.getElementById("regRole")?.value || "rider";
 
-    const users = getUsers();
-    const found = users.find(function (u) {
-      return u.username.toLowerCase() === username.toLowerCase() && u.password === password;
+  if (!username || !password) {
+    showMessage(registerMsg, "من فضلك أدخلي اسم المستخدم وكلمة المرور.", "error");
+    return;
+  }
+
+  if (typeof window.genieRegister === "function") {
+    const res = await window.genieRegister({
+      username,
+      name: fullName,
+      phone,
+      email,
+      password,
+      role
     });
 
-    if (!found) {
-      showMessage(loginMsg, "اليوزر أو الباسورد غلط، أو الحساب مش موجود.", "error");
+    if (!res.ok) {
+      showMessage(registerMsg, res.message || "تعذر إنشاء الحساب.", "error");
       return;
     }
 
-    localStorage.setItem(SESSION_KEY, JSON.stringify(found));
-    enterApp(found);
+    showMessage(registerMsg, "تم إنشاء الحساب بنجاح! تقدري تسجلي دخول دلوقتي.", "success");
+    registerForm.reset();
+    return;
+  }
+
+  const users = getUsers();
+  const exists = users.some(function (u) {
+    return u.username.toLowerCase() === username.toLowerCase();
   });
+
+  if (exists) {
+    showMessage(registerMsg, "اسم المستخدم ده مستخدم بالفعل.", "error");
+    return;
+  }
+
+  users.push({ username, name: fullName, phone, email, password, role });
+  saveUsers(users);
+  showMessage(registerMsg, "تم إنشاء الحساب بنجاح!", "success");
+  registerForm.reset();
+});
+
+
+ loginForm.addEventListener("submit", async function (e) {
+  e.preventDefault();
+  const username = document.getElementById("loginUsername").value.trim();
+  const password = document.getElementById("loginPassword").value;
+
+  if (typeof window.genieLogin === "function") {
+    const res = await window.genieLogin({ identifier: username, password });
+    if (!res.ok) {
+      showMessage(loginMsg, res.message || "اليوزر أو الباسورد غلط، أو الحساب مش موجود", "error");
+      return;
+    }
+    localStorage.setItem(SESSION_KEY, JSON.stringify(res.user));
+    enterApp(res.user);
+    return;
+  }
+
+  const users = getUsers();
+  const found = users.find(function (u) {
+    return u.username.toLowerCase() === username.toLowerCase() && u.password === password;
+  });
+
+  if (!found) {
+    showMessage(loginMsg, "اليوزر أو الباسورد غلط، أو الحساب مش موجود", "error");
+    return;
+  }
+
+  localStorage.setItem(SESSION_KEY, JSON.stringify(found));
+  enterApp(found);
+});
 
   document.getElementById("logoutBtn").addEventListener("click", function () {
     localStorage.removeItem(SESSION_KEY);
@@ -1235,6 +1298,23 @@ let mapPickMode = "pickup";
 let pickupMarker = null;
 let dropoffMarker = null;
 
+let routeLine = null;
+
+function updateRouteLine() {
+  if (!map) return;
+  if (routeLine) {
+    map.removeLayer(routeLine);
+    routeLine = null;
+  }
+  if (pickupMarker && dropoffMarker) {
+    routeLine = L.polyline([pickupMarker.getLatLng(), dropoffMarker.getLatLng()], {
+      color: "#6a1b9a",
+      weight: 4
+    }).addTo(map);
+    map.fitBounds(routeLine.getBounds(), { padding: [25, 25] });
+  }
+}
+
 function initRideMap() {
   const mapContainer = document.getElementById("rideMap");
   if (!mapContainer || typeof L === "undefined") return;
@@ -1246,11 +1326,17 @@ function initRideMap() {
   }
 
   map = L.map("rideMap").setView([26.5569, 31.6948], 13);
-L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
-  attribution: "Tiles &copy; Esri"
-}).addTo(map);
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+    attribution: "Tiles &copy; Esri"
+  }).addTo(map);
 
- map.on("click", function (e) {
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      map.setView([pos.coords.latitude, pos.coords.longitude], 14);
+    });
+  }
+
+  map.on("click", function (e) {
     const lat = e.latlng.lat.toFixed(5);
     const lng = e.latlng.lng.toFixed(5);
     const coordText = lat + ", " + lng;
@@ -1273,6 +1359,8 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_M
       }
     }
 
+    updateRouteLine();
+
     if (targetInput) targetInput.value = coordText;
 
     fetch("https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=" + lat + "&lon=" + lng + "&accept-language=ar")
@@ -1289,10 +1377,12 @@ L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_M
       })
       .catch(function () {});
   });
-  
+
   setTimeout(function () {
-      if (map) map.invalidateSize();
-    }, 150);
+    if (map) {
+      map.invalidateSize();
+    }
+  }, 150);
 }
 
 window.setMapPickMode = function (mode) {
@@ -1316,11 +1406,135 @@ window.setMapPickMode = function (mode) {
     backToServicesHub();
   }
   }
+window.onFirebaseAuthSuccess = function (userData) {
+  if (typeof enterApp === "function") {
+    enterApp(userData);
+  }
+};
 
   const savedSession = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
   if (savedSession) {
     enterApp(savedSession);
   }
+
+</script>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+  import {
+    getFirestore,
+    collection,
+    doc,
+    setDoc,
+    getDoc,
+    getDocs,
+    query,
+    where
+  } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyALDNSHJ4wn0BsPYiBtxBCrLpY-cV0b2E0",
+    authDomain: "genie-ce7fa.firebaseapp.com",
+    projectId: "genie-ce7fa",
+    storageBucket: "genie-ce7fa.firebasestorage.app",
+    messagingSenderId: "366712297041",
+    appId: "1:366712297041:web:ac5df0e2baeac5d4b90a70",
+    measurementId: "G-BJQTNQVZXT"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  // Register account in Firestore
+ 
+  window.genieRegister = async function ({ username, name, phone, email, password, role = "user" }) {
+  const cleanUsername = (username || "").trim();
+  const cleanUsernameLower = cleanUsername.toLowerCase();
+  const cleanPhone = (phone || "").trim();
+  const cleanEmail = (email || "").trim().toLowerCase();
+  const usersRef = collection(db, "users");
+
+  if (cleanUsernameLower) {
+    const qUser = query(usersRef, where("usernameLower", "==", cleanUsernameLower));
+    const snapUser = await getDocs(qUser);
+    if (!snapUser.empty) {
+      return { ok: false, message: "اسم المستخدم مسجل بالفعل" };
+    }
+  }
+
+  if (cleanEmail) {
+    const qEmail = query(usersRef, where("email", "==", cleanEmail));
+    const snapEmail = await getDocs(qEmail);
+    if (!snapEmail.empty) {
+      return { ok: false, message: "البريد الإلكتروني مسجل بالفعل" };
+    }
+  }
+
+  if (cleanPhone) {
+    const qPhone = query(usersRef, where("phone", "==", cleanPhone));
+    const snapPhone = await getDocs(qPhone);
+    if (!snapPhone.empty) {
+      return { ok: false, message: "رقم الهاتف مسجل بالفعل" };
+    }
+  }
+
+  const userId = "u_" + Date.now();
+  const userData = {
+    id: userId,
+    username: cleanUsername,
+    usernameLower: cleanUsernameLower,
+    name: (name || cleanUsername || "").trim(),
+    phone: cleanPhone,
+    email: cleanEmail,
+    password,
+    role,
+    createdAt: new Date().toISOString()
+  };
+
+  await setDoc(doc(db, "users", userId), userData);
+  localStorage.setItem("genieCurrentUser", JSON.stringify(userData));
+  return { ok: true, user: userData };
+};
+
+  // Login from Firestore by email or phone + password
+  window.genieLogin = async function ({ identifier, password }) {
+  const value = (identifier || "").trim();
+  const usersRef = collection(db, "users");
+
+  const qEmail = query(usersRef, where("email", "==", value.toLowerCase()));
+  const qPhone = query(usersRef, where("phone", "==", value));
+  const qUsername = query(usersRef, where("username", "==", value));
+  const qUsernameLower = query(usersRef, where("usernameLower", "==", value.toLowerCase()));
+
+  const [snapEmail, snapPhone, snapUsername, snapUsernameLower] = await Promise.all([
+    getDocs(qEmail),
+    getDocs(qPhone),
+    getDocs(qUsername),
+    getDocs(qUsernameLower)
+  ]);
+
+  const docs = [
+    ...snapEmail.docs,
+    ...snapPhone.docs,
+    ...snapUsername.docs,
+    ...snapUsernameLower.docs
+  ];
+
+  const matchedDoc = docs.find((d) => d.data().password === password);
+  if (!matchedDoc) {
+    return { ok: false, message: "بيانات الدخول غير صحيحة" };
+  }
+
+  const userData = matchedDoc.data();
+  localStorage.setItem("genieCurrentUser", JSON.stringify(userData));
+  return { ok: true, user: userData };
+};
+
+  // Fetch latest user profile from Firestore
+  window.genieGetUser = async function (userId) {
+    if (!userId) return null;
+    const snap = await getDoc(doc(db, "users", userId));
+    return snap.exists() ? snap.data() : null;
+  };
 </script>
 </body>
 </html>
